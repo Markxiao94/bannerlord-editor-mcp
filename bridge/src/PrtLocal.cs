@@ -75,7 +75,10 @@ namespace BannerlordEditorBridge
 
                 string runtime = Path.Combine(scene.FullName, "prt_data.bin");
                 string edit = Path.Combine(module.FullName, "SceneEditData", scene.Name);
-                var candidates = new[] { edit, scene.FullName }.Select(d => Path.Combine(d,"prt_edit_data.bin")).ToArray();
+                // The current Modding Kit stores local probes by scene name, outside the module.
+                string local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    "Mount and Blade II Bannerlord", "PrtEditData", scene.Name);
+                var candidates = new[] { local, edit, scene.FullName }.Select(d => Path.Combine(d, "prt_edit_data.bin")).ToArray();
                 var before = candidates.ToDictionary(p => p, Stamp);
                 string sceneStamp = Stamp(file), runtimeStamp = Stamp(runtime);
                 var clock = Stopwatch.StartNew();
