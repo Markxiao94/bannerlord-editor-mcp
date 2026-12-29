@@ -78,6 +78,9 @@ async function startMockBridge(tempRoot) {
       if (req.url === "/scene/reload") {
         return reply({ reloaded: true, sceneName: currentScene, rootEntityCount: entities.size, navMeshFaceCount: 120 });
       }
+      if (req.url === "/scene/prt/save-local") {
+        return reply({ scene: json.sceneName, module: json.moduleId, dryRun: json.dryRun, verifiedSaved: !json.dryRun });
+      }
       if (req.url === "/scene/save") {
         return reply({ sceneName: currentScene, saveTriggered: true, verifiedDiskTimestampUpdated: true });
       }
@@ -247,6 +250,11 @@ async function runTests() {
     assert.equal(opened.opened, true);
     const reloaded = parseToolJson(await client.callTool({ name: "live_reload_scene", arguments: {} }));
     assert.equal(reloaded.reloaded, true);
+    const prt = { sceneName: "Shazhou_848_R12", moduleId: "GuiyiStreets" };
+    for (const dryRun of [true, false]) {
+      const result = parseToolJson(await client.callTool({ name: "live_save_prt_local", arguments: { ...prt, dryRun } }));
+      assert.deepEqual(result, { scene: prt.sceneName, module: prt.moduleId, dryRun, verifiedSaved: !dryRun });
+    }
     const savedScene = parseToolJson(await client.callTool({ name: "live_save_scene", arguments: {} }));
     assert.equal(savedScene.verifiedDiskTimestampUpdated, true);
     const askSave = tools.find((t) => t.name === "live_open_scene").inputSchema.properties.unsavedChanges;

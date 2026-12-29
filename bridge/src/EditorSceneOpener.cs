@@ -382,7 +382,7 @@ namespace BannerlordEditorBridge
     }
 
     /// <summary>Finds a QAction by object name in the editor's own Qt 5 and queues its trigger() slot. Main thread only.</summary>
-    internal static class QtAction
+    internal static partial class QtAction
     {
         private const string Core = "Qt5Core.dll", Widgets = "Qt5Widgets.dll";
         private const int FindChildrenRecursively = 1, QueuedConnection = 2;
@@ -439,7 +439,7 @@ namespace BannerlordEditorBridge
             return found;
         }
 
-        private static void Walk(IntPtr o, string contains, List<object> found, HashSet<IntPtr> seen, int depth)
+        private static void Walk(IntPtr o, string contains, List<object> found, HashSet<IntPtr> seen, int depth, Action<IntPtr,string> visitButton = null)
         {
             if (o == IntPtr.Zero || depth > 60 || found.Count >= 300 || !seen.Add(o)) return;
             string kind = Inherits(o, "QAction") ? "action" : Inherits(o, "QAbstractButton") ? "button" : null;
@@ -450,11 +450,12 @@ namespace BannerlordEditorBridge
                 IntPtr t;
                 if (kind == "action") ActionText(o, out t); else ButtonText(o, out t);
                 string text = Take(t);
+                if (kind == "button" && visitButton != null) visitButton(o, text);
                 if ((name + " " + text).IndexOf(contains, StringComparison.OrdinalIgnoreCase) >= 0) found.Add(new { kind, name, text });
             }
             IntPtr data = Marshal.ReadIntPtr(Children(o));   // const QList<QObject*>&
             int begin = Marshal.ReadInt32(data, 8), end = Marshal.ReadInt32(data, 12);
-            for (int i = begin; i < end; i++) Walk(Marshal.ReadIntPtr(data, 16 + i * 8), contains, found, seen, depth + 1);
+            for (int i = begin; i < end; i++) Walk(Marshal.ReadIntPtr(data, 16 + i * 8), contains, found, seen, depth + 1, visitButton);
         }
 
         private static string Take(IntPtr s)

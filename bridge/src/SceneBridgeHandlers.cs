@@ -150,7 +150,7 @@ namespace BannerlordEditorBridge
 
             return BridgeResponse.Success(new
             {
-                bridgeVersion = "1.1.0",
+                bridgeVersion = "1.1.1",
                 processId = System.Diagnostics.Process.GetCurrentProcess().Id,
                 tickCount = _dispatcher.TickCount,
                 isEditModeOn = editModeOn,

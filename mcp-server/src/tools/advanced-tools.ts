@@ -145,6 +145,17 @@ export function registerAdvancedTools(server: McpServer, config: AppConfig, brid
   );
 
   server.tool(
+    "live_save_prt_local",
+    "单独执行 GI 的 Save To Local，保存探针编辑数据。不会保存整张场景或发布游戏用 prt_data.bin。先用 dryRun 检查。超时勿直接重试。",
+    {
+      sceneName: z.string().min(1).describe("当前场景目录名，必须匹配"),
+      moduleId: z.string().min(1).describe("当前模块目录名，必须匹配"),
+      dryRun: z.boolean().default(false),
+    },
+    async (args) => jsonResult(await bridge.post("/scene/prt/save-local", args))
+  );
+
+  server.tool(
     "live_save_scene",
     "[实时编辑器-场景管理] 触发编辑器保存当前场景到磁盘，并自动轮询校验 scene.xscene 时间戳是否实际更新。",
     {
