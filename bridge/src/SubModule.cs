@@ -57,7 +57,7 @@ namespace BannerlordEditorBridge
                 _handlers = new SceneBridgeHandlers(_dispatcher, _captureManager, _debugManager, Log);
                 _server = new BridgeHttpServer(port, _handlers.Handle, Log);
                 _server.Start();
-                Log("BannerlordEditorBridge v1.1.0 initialized successfully on port " + port);
+                Log("BannerlordEditorBridge v1.1.1 initialized successfully on port " + port);
             }
             catch (Exception ex)
             {

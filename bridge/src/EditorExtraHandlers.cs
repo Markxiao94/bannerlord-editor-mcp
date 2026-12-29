@@ -13,7 +13,7 @@ using TaleWorlds.MountAndBlade;
 
 namespace BannerlordEditorBridge
 {
-    public sealed class EditorExtraHandlers
+    public sealed partial class EditorExtraHandlers
     {
         private const float Deg2Rad = 0.0174532925f;
         private const float Rad2Deg = 57.2957795f;
@@ -49,6 +49,9 @@ namespace BannerlordEditorBridge
                     return true;
                 case "/scene/reload":
                     response = ReloadScene(body);
+                    return true;
+                case "/scene/prt/save-local":
+                    response = SavePrtLocal(body);
                     return true;
                 case "/scene/save":
                     response = SaveScene(body);

@@ -56,6 +56,7 @@ Claude Code / Claude Desktop
 |---|---|
 | `live_open_scene` | 触发编辑器自己的“打开场景”菜单并填好路径（不能用 `Scene.Read` 或 `MBTestRun.OpenScene`，会让编辑器闪退）<br>Triggers the editor's own "open scene" menu and fills in the path (`Scene.Read` and `MBTestRun.OpenScene` cannot be used: they crash the editor). |
 | `live_reload_scene` | 重新从磁盘加载当前场景（离线修改 `scene.xscene` 或更新 `navmesh.bin` 后一键刷新）<br>Reloads the current scene from disk, for example after editing `scene.xscene` offline or updating `navmesh.bin`. |
+| live_save_prt_local | 单独触发 GI 的 Save To Local。先传 moduleId、sceneName 和 dryRun=true 核对当前场景与按钮，再传 dryRun=false 执行。优先检查 %ProgramData%\Mount and Blade II Bannerlord\PrtEditData\{场景目录名}\prt_edit_data.bin。同名场景可能共享文件。仅在确认写入后报告成功，不调用场景保存。超时或 PRT_UNVERIFIED 时先检查磁盘，不要直接重试。 |
 | `live_save_scene` | 触发编辑器保存当前场景并轮询验证磁盘 `scene.xscene` 时间戳是否更新<br>Tells the editor to save the current scene, then polls the timestamp of `scene.xscene` on disk to confirm it was updated. |
 | `editor_dialogs` | 列出编辑器弹窗，或点掉已知无害的弹窗（RGL WARNING 等点确定，Safe Mode 点否），其他弹窗只列不点；不依赖桥接<br>Lists the editor's dialogs, or answers the known harmless ones (OK on RGL WARNING and similar, No on Safe Mode). Other dialogs are only listed. Works without the bridge. |
 
