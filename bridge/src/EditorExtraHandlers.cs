@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using Path = System.IO.Path;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using Newtonsoft.Json.Linq;
@@ -18,14 +17,6 @@ namespace BannerlordEditorBridge
     {
         private const float Deg2Rad = 0.0174532925f;
         private const float Rad2Deg = 57.2957795f;
-
-        private const uint WM_KEYDOWN = 0x0100;
-        private const uint WM_KEYUP = 0x0101;
-        private const int VK_CONTROL = 0x11;
-        private const int VK_S = 0x53;
-
-        [DllImport("user32.dll")]
-        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
         private readonly MainThreadDispatcher _dispatcher;
         private readonly OffscreenCaptureManager _captureManager;
@@ -151,75 +142,39 @@ namespace BannerlordEditorBridge
 
         private BridgeResponse SaveScene(JObject body)
         {
-            // Collect scene disk paths on main thread first
-            var meta = _dispatcher.Invoke(() =>
-            {
-                Scene s = _getActiveScene();
-                if (s == null) return null;
-                string name = s.GetName();
-                string fullScenePath = "";
-                try { Utilities.TryGetFullFilePathOfScene(name, out fullScenePath); } catch { }
-                if (string.IsNullOrWhiteSpace(fullScenePath))
-                {
-                    try { fullScenePath = Utilities.GetFullFilePathOfScene(name); } catch { }
-                }
-                return new { Name = name, ModulePath = s.GetModulePath(), FullPath = fullScenePath };
-            });
-
-            if (meta == null)
-            {
-                return BridgeResponse.Fail("No active scene is currently open to save.", "NO_ACTIVE_SCENE");
-            }
-
-            string xsceneFile = EditorSceneOpener.CurrentFile() ?? ResolveXsceneFile(meta.FullPath);
+            string xsceneFile = EditorSceneOpener.SavableFile(out string blocked);
+            if (xsceneFile == null) return BridgeResponse.Fail(blocked, "SAVE_NOT_STARTED");
             DateTime beforeWrite = File.Exists(xsceneFile) ? File.GetLastWriteTimeUtc(xsceneFile) : DateTime.MinValue;
 
-            IntPtr hwnd = Process.GetCurrentProcess().MainWindowHandle;
-            bool posted = false;
-            if (hwnd != IntPtr.Zero)
-            {
-                // Post Ctrl+S directly to Bannerlord's main window without forcing foreground focus
-                PostMessage(hwnd, WM_KEYDOWN, (IntPtr)VK_CONTROL, IntPtr.Zero);
-                PostMessage(hwnd, WM_KEYDOWN, (IntPtr)VK_S, IntPtr.Zero);
-                Thread.Sleep(40);
-                PostMessage(hwnd, WM_KEYUP, (IntPtr)VK_S, IntPtr.Zero);
-                PostMessage(hwnd, WM_KEYUP, (IntPtr)VK_CONTROL, IntPtr.Zero);
-                posted = true;
-            }
+            // The editor's own menu action: posted Ctrl+S keys never reach Qt's shortcuts while the window is in the background.
+            string problem = EditorSceneOpener.BackupBeforeSave(xsceneFile)
+                ?? _dispatcher.Invoke(() => QtAction.Trigger("actionSave_Scene"));
+            if (problem != null) return BridgeResponse.Fail(problem, "SAVE_NOT_STARTED");
 
             int waitMs = Math.Max(500, Math.Min(10000, body.Value<int?>("waitMs") ?? 3000));
             bool verifiedSaved = false;
             DateTime afterWrite = beforeWrite;
 
-            if (!string.IsNullOrEmpty(xsceneFile) && posted)
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < waitMs && !verifiedSaved)
             {
-                var sw = Stopwatch.StartNew();
-                while (sw.ElapsedMilliseconds < waitMs)
-                {
-                    Thread.Sleep(150);
-                    if (File.Exists(xsceneFile))
-                    {
-                        afterWrite = File.GetLastWriteTimeUtc(xsceneFile);
-                        if (afterWrite > beforeWrite)
-                        {
-                            verifiedSaved = true;
-                            break;
-                        }
-                    }
-                }
+                Thread.Sleep(150);
+                if (!File.Exists(xsceneFile)) continue;
+                afterWrite = File.GetLastWriteTimeUtc(xsceneFile);
+                verifiedSaved = afterWrite > beforeWrite;
             }
 
             return BridgeResponse.Success(new
             {
-                sceneName = meta.Name,
+                sceneName = Path.GetFileName(Path.GetDirectoryName(xsceneFile)),
                 xscenePath = xsceneFile,
-                shortcutDispatched = posted,
+                saveTriggered = true,
                 verifiedDiskTimestampUpdated = verifiedSaved,
                 beforeWriteUtc = beforeWrite == DateTime.MinValue ? null : beforeWrite.ToString("o"),
                 afterWriteUtc = afterWrite == DateTime.MinValue ? null : afterWrite.ToString("o"),
                 note = verifiedSaved
                     ? "Scene saved to disk and timestamp update verified."
-                    : "Sent Ctrl+S to the Bannerlord Editor window, but scene.xscene timestamp did not change within " + waitMs + "ms (the scene may have no dirty changes, or Qt requires the Editor window to be unminimized/active for Ctrl+S)."
+                    : "The editor's Save Scene action was triggered, but scene.xscene did not change within " + waitMs + "ms. A large scene may still be saving; check the file time before relying on it."
             });
         }
 
@@ -1095,13 +1050,6 @@ namespace BannerlordEditorBridge
             string rest = norm.Substring(idx + "Modules/".Length);
             int slash = rest.IndexOf('/');
             return slash > 0 ? rest.Substring(0, slash) : rest;
-        }
-
-        private static string ResolveXsceneFile(string pathOrDir)
-        {
-            if (string.IsNullOrWhiteSpace(pathOrDir)) return null;
-            if (pathOrDir.EndsWith(".xscene", StringComparison.OrdinalIgnoreCase)) return pathOrDir;
-            return Path.Combine(pathOrDir, "scene.xscene");
         }
 
         private static int SafeInt(Func<int> fn, int fallback)

@@ -63,7 +63,7 @@ namespace BannerlordEditorBridge
                 HashSet<IntPtr> before = new HashSet<IntPtr>(Windows());
                 UIntPtr oldScene = UIntPtr.Zero;
                 string oldFile = FileInTitle(main);
-                if (oldFile != null && oldFile.IndexOf("__default_new_editor_scene_", StringComparison.OrdinalIgnoreCase) >= 0) oldFile = null;
+                if (IsDefaultScene(oldFile)) oldFile = null;
                 string problem = _dispatcher.Invoke(() =>
                 {
                     if (!MBEditor.IsEditModeOn) return "The editor is not in Edit Mode.";
@@ -224,14 +224,39 @@ namespace BannerlordEditorBridge
         {
             before = File.GetLastWriteTimeUtc(file);
             _saveResult = "answered Yes; the scene file has not changed yet";
+            string problem = BackupBeforeSave(file);
+            if (problem != null) _log("SceneOpen " + problem);
+            return true;
+        }
+
+        /// <summary>Returns null when the copy was made, otherwise what went wrong.</summary>
+        public static string BackupBeforeSave(string file)
+        {
             try
             {
                 string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "bannerlord-editor-mcp", "backups");
                 Directory.CreateDirectory(dir);
                 File.Copy(file, Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff") + "_" + Path.GetFileName(Path.GetDirectoryName(file)) + "_scene.xscene"));
             }
-            catch (Exception ex) { _log("SceneOpen backup failed: " + ex.Message); }
-            return true;
+            catch (Exception ex) { return "The backup before saving failed: " + ex.Message; }
+            return null;
+        }
+
+        private static bool IsDefaultScene(string file)
+        {
+            return file != null && file.IndexOf("__default_new_editor_scene_", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>The open scene's file if it can be saved now; null with the reason otherwise.</summary>
+        public static string SavableFile(out string problem)
+        {
+            problem = null;
+            IntPtr main = FindMain();
+            string file = FileInTitle(main);
+            if (main == IntPtr.Zero) problem = "The editor is not in Edit Mode.";
+            else if (!IsWindowEnabled(main)) problem = "The editor is showing a dialog. Close it first.";
+            else if (file == null || IsDefaultScene(file)) problem = "The open scene has no file of its own yet. Use Save Scene As in the editor first.";
+            return problem == null ? file : null;
         }
 
         /// <summary>

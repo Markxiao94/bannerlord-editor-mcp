@@ -79,7 +79,7 @@ async function startMockBridge(tempRoot) {
         return reply({ reloaded: true, sceneName: currentScene, rootEntityCount: entities.size, navMeshFaceCount: 120 });
       }
       if (req.url === "/scene/save") {
-        return reply({ sceneName: currentScene, shortcutDispatched: true, verifiedDiskTimestampUpdated: true });
+        return reply({ sceneName: currentScene, saveTriggered: true, verifiedDiskTimestampUpdated: true });
       }
       if (req.url === "/assets/reimport") {
         return reply({
