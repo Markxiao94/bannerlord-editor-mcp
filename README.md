@@ -57,6 +57,9 @@ Claude Code / Claude Desktop
 | `live_open_scene` | 触发编辑器自己的“打开场景”菜单并填好路径（不能用 `Scene.Read` 或 `MBTestRun.OpenScene`，会让编辑器闪退）<br>Triggers the editor's own "open scene" menu and fills in the path (`Scene.Read` and `MBTestRun.OpenScene` cannot be used: they crash the editor). |
 | `live_reload_scene` | 重新从磁盘加载当前场景（离线修改 `scene.xscene` 或更新 `navmesh.bin` 后一键刷新）<br>Reloads the current scene from disk, for example after editing `scene.xscene` offline or updating `navmesh.bin`. |
 | `live_save_scene` | 触发编辑器保存当前场景并轮询验证磁盘 `scene.xscene` 时间戳是否更新<br>Tells the editor to save the current scene, then polls the timestamp of `scene.xscene` on disk to confirm it was updated. |
+| `editor_dialogs` | 列出编辑器弹窗，或点掉已知无害的弹窗（RGL WARNING 等点确定，Safe Mode 点否），其他弹窗只列不点；不依赖桥接<br>Lists the editor's dialogs, or answers the known harmless ones (OK on RGL WARNING and similar, No on Safe Mode). Other dialogs are only listed. Works without the bridge. |
+
+打开和重载场景时，`unsavedChanges` 决定“是否保存”弹窗怎么答：`ask` 等用户选，`save` 点 Yes，`discard` 点 No。<br>When opening or reloading a scene, `unsavedChanges` answers the save prompt: `ask` waits for the user, `save` presses Yes, `discard` presses No.
 
 ### 3. 导入和重导模型（FBX） / Import and reimport models (FBX)
 | 工具名 / Tool | 能力说明 / Description |

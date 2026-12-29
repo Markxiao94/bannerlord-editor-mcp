@@ -129,7 +129,7 @@ export function registerAdvancedTools(server: McpServer, config: AppConfig, brid
     {
       sceneName: z.string().describe("场景目录名，例如 Shazhou_848_R12"),
       moduleId: z.string().optional().describe("所属模块名，例如 GuiyiStreets（建议提供以避免同名冲突）"),
-      unsavedChanges: z.enum(["ask", "discard"]).optional().default("ask").describe("编辑器询问是否保存当前场景时：ask=停下等用户自己选（默认）；discard=选 No，丢弃未保存改动，仅在用户明确同意时使用"),
+      unsavedChanges: z.enum(["ask", "save", "discard"]).optional().default("ask").describe("编辑器询问是否保存当前场景时：ask=停下等用户自己选（默认）；save=选 Yes，先保存再继续（覆盖前自动备份 scene.xscene，结果看 previousScene）；discard=选 No，丢弃未保存改动，仅在用户明确同意时使用"),
     },
     async (args) => jsonResult(await bridge.post("/scene/open", args))
   );
@@ -139,7 +139,7 @@ export function registerAdvancedTools(server: McpServer, config: AppConfig, brid
     "[实时编辑器-场景管理] 重新从磁盘加载当前打开的场景（在离线修改 scene.xscene 或生成/更新 navmesh.bin 后，一键刷新编辑器视口与寻路数据）。",
     {
       moduleId: z.string().optional().describe("可选，显式指定模块名"),
-      unsavedChanges: z.enum(["ask", "discard"]).optional().default("ask").describe("编辑器询问是否保存当前场景时：ask=停下等用户自己选（默认）；discard=选 No，丢弃未保存改动，仅在用户明确同意时使用"),
+      unsavedChanges: z.enum(["ask", "save", "discard"]).optional().default("ask").describe("编辑器询问是否保存当前场景时：ask=停下等用户自己选（默认）；save=选 Yes，先保存再继续（覆盖前自动备份 scene.xscene，结果看 previousScene），注意会盖掉刚在磁盘上离线改的 scene.xscene，离线改过就别用；discard=选 No，丢弃未保存改动，仅在用户明确同意时使用"),
     },
     async (args) => jsonResult(await bridge.post("/scene/reload", args))
   );

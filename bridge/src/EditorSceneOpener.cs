@@ -30,6 +30,7 @@ namespace BannerlordEditorBridge
         private volatile string _state = "idle";
         private volatile string _detail = "";
         private volatile string _target = "";
+        private volatile string _saveResult;   // what became of the previous scene when it was asked to be saved
         private bool _running;
 
         public EditorSceneOpener(MainThreadDispatcher dispatcher, Func<Scene> getActiveScene, Action releaseCapture, Action<string> log)
@@ -40,9 +41,9 @@ namespace BannerlordEditorBridge
             _log = log ?? (_ => { });
         }
 
-        public object Status => new { state = _state, target = _target, detail = _detail };
+        public object Status => new { state = _state, target = _target, detail = _detail, previousScene = _saveResult };
 
-        public BridgeResponse Open(string sceneName, string moduleId, bool discardUnsaved)
+        public BridgeResponse Open(string sceneName, string moduleId, string unsaved)
         {
             string file = FindSceneFile(sceneName, moduleId, out string error);
             if (file == null) return BridgeResponse.Fail(error, "SCENE_NOT_FOUND");
@@ -61,6 +62,8 @@ namespace BannerlordEditorBridge
 
                 HashSet<IntPtr> before = new HashSet<IntPtr>(Windows());
                 UIntPtr oldScene = UIntPtr.Zero;
+                string oldFile = FileInTitle(main);
+                if (oldFile != null && oldFile.IndexOf("__default_new_editor_scene_", StringComparison.OrdinalIgnoreCase) >= 0) oldFile = null;
                 string problem = _dispatcher.Invoke(() =>
                 {
                     if (!MBEditor.IsEditModeOn) return "The editor is not in Edit Mode.";
@@ -73,8 +76,9 @@ namespace BannerlordEditorBridge
                 });
                 if (problem != null) return BridgeResponse.Fail(problem, "OPEN_NOT_STARTED");
 
+                _saveResult = null;
                 Set("waiting_for_file_dialog", file);
-                var t = new Thread(() => Run(main, before, oldScene, file, sceneName, discardUnsaved)) { IsBackground = true, Name = "BridgeSceneOpen" };
+                var t = new Thread(() => Run(main, before, oldScene, oldFile, file, unsaved)) { IsBackground = true, Name = "BridgeSceneOpen" };
                 t.Start();
                 started = true;
                 t.Join(8000);   // the Node client gives up after 12 s; larger scenes continue in the background
@@ -91,6 +95,7 @@ namespace BannerlordEditorBridge
                 sceneName,
                 path = file,
                 detail = _detail,
+                previousScene = _saveResult,
                 note = state == "opened" ? null : "Not finished yet. Poll editor_status (sceneOpen.state) until 'opened'. 'waiting_for_user' means the editor asks whether to save; the user has to answer."
             });
         }
@@ -103,7 +108,7 @@ namespace BannerlordEditorBridge
             _log("SceneOpen " + state + " " + (detail.Length > 0 ? detail : _target));
         }
 
-        private void Run(IntPtr main, HashSet<IntPtr> before, UIntPtr oldScene, string file, string sceneName, bool discardUnsaved)
+        private void Run(IntPtr main, HashSet<IntPtr> before, UIntPtr oldScene, string oldFile, string file, string unsaved)
         {
             try
             {
@@ -112,6 +117,8 @@ namespace BannerlordEditorBridge
                 bool submitted = false;
                 long submittedAt = 0;
                 var answered = new HashSet<IntPtr>();
+                bool saving = false;
+                DateTime savedFrom = DateTime.MinValue;
                 while (clock.ElapsedMilliseconds < 300000)
                 {
                     Thread.Sleep(150);
@@ -143,21 +150,33 @@ namespace BannerlordEditorBridge
                     // A Qt message box: "Do you want to save the scene?"
                     IntPtr prompt = d != IntPtr.Zero || IsWindowEnabled(main) ? IntPtr.Zero
                         : fresh.FirstOrDefault(w => ClassOf(w).StartsWith("Qt5QWindow", StringComparison.Ordinal) && IsWindowEnabled(w));
+                    if (prompt != IntPtr.Zero && TitleOf(prompt) == "Scene Saving")   // a progress bar, not a question
+                    {
+                        if (_state != "saving") Set("saving");
+                        continue;
+                    }
                     if (prompt != IntPtr.Zero)
                     {
-                        if (discardUnsaved && answered.Add(prompt))
+                        // Yes is only ever pressed on the box titled "Save", never on some other question.
+                        // Without a known scene file (the editor's own empty scene) the user decides.
+                        bool yes = unsaved == "save" && oldFile != null && TitleOf(prompt) == "Save";
+                        if ((yes || unsaved == "discard") && answered.Add(prompt))
                         {
-                            _log("SceneOpen answering No to '" + TitleOf(prompt) + "'");
-                            PostMessage(prompt, WM_KEYDOWN, (IntPtr)'N', (IntPtr)0x00310001);
-                            PostMessage(prompt, WM_KEYUP, (IntPtr)'N', new IntPtr(unchecked((int)0xC0310001)));
+                            _log("SceneOpen answering " + (yes ? "Yes" : "No") + " to '" + TitleOf(prompt) + "'");
+                            if (yes) saving = BeginSave(oldFile, out savedFrom);
+                            char key = yes ? 'Y' : 'N';
+                            int scan = yes ? 0x15 : 0x31;
+                            PostMessage(prompt, WM_KEYDOWN, (IntPtr)key, (IntPtr)(scan << 16 | 1));
+                            PostMessage(prompt, WM_KEYUP, (IntPtr)key, new IntPtr(unchecked((int)0xC0000001) | scan << 16));
                         }
-                        else if (!discardUnsaved && _state != "waiting_for_user")
+                        else if (!yes && unsaved != "discard" && _state != "waiting_for_user")
                         {
                             Set("waiting_for_user", null, "The editor shows '" + TitleOf(prompt) + "'. The user has to answer it.");
                         }
                         continue;
                     }
-                    if (_state == "waiting_for_user") Set(submitted ? "loading" : "waiting_for_file_dialog");
+                    if (saving && _saveResult != "saved" && File.Exists(oldFile) && File.GetLastWriteTimeUtc(oldFile) > savedFrom) _saveResult = "saved";
+                    if (_state == "waiting_for_user" || _state == "saving") Set(submitted ? "loading" : "waiting_for_file_dialog");
 
                     if (!submitted)
                     {
@@ -169,20 +188,18 @@ namespace BannerlordEditorBridge
                         }
                         continue;
                     }
-                    if (TitleOf(main).IndexOf("/" + sceneName + "/", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    if (!string.Equals(FileInTitle(main), file, StringComparison.OrdinalIgnoreCase)) continue;
                     try
                     {
                         long sinceSubmit = clock.ElapsedMilliseconds - submittedAt;
-                        string now = null;
                         bool changed = false;
                         _dispatcher.Invoke(() =>
                         {
                             Scene s = _getActiveScene();
-                            now = s?.GetName();
                             changed = s != null && s.Pointer != oldScene;
                             return true;
                         }, 5000);
-                        if (string.Equals(now, sceneName, StringComparison.OrdinalIgnoreCase) && (changed || sinceSubmit > 10000))
+                        if (changed || sinceSubmit > 10000)
                         {
                             Set("opened");
                             return;
@@ -201,6 +218,42 @@ namespace BannerlordEditorBridge
                 lock (_gate) _running = false;
             }
         }
+
+        /// <summary>Copies the scene file aside before it is overwritten, and notes its time so the save can be confirmed.</summary>
+        private bool BeginSave(string file, out DateTime before)
+        {
+            before = File.GetLastWriteTimeUtc(file);
+            _saveResult = "answered Yes; the scene file has not changed yet";
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "bannerlord-editor-mcp", "backups");
+                Directory.CreateDirectory(dir);
+                File.Copy(file, Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff") + "_" + Path.GetFileName(Path.GetDirectoryName(file)) + "_scene.xscene"));
+            }
+            catch (Exception ex) { _log("SceneOpen backup failed: " + ex.Message); }
+            return true;
+        }
+
+        /// <summary>
+        /// The open scene's file. Read from the window title, because the name stored inside a copied scene
+        /// can still be that of the scene it was copied from.
+        /// </summary>
+        public static string CurrentFile() => FileInTitle(FindMain());
+
+        private static string FileInTitle(IntPtr main)
+        {
+            string title = main == IntPtr.Zero ? "" : TitleOf(main);
+            int from = title.IndexOf(": ", StringComparison.Ordinal), to = title.LastIndexOf(".xscene", StringComparison.OrdinalIgnoreCase);
+            if (from < 0 || to < from) return null;
+            try
+            {
+                string file = Path.GetFullPath(Path.Combine(ExeDir(), title.Substring(from + 2, to + 7 - from - 2)));
+                return File.Exists(file) ? file : null;
+            }
+            catch (ArgumentException) { return null; }
+        }
+
+        private static string ExeDir() => Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
 
         private static string Fill(IntPtr dialog, string file)
         {
@@ -236,7 +289,7 @@ namespace BannerlordEditorBridge
                 error = "sceneName and moduleId must be plain folder names.";
                 return null;
             }
-            string modules = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName), "..", "..", "Modules"));
+            string modules = Path.GetFullPath(Path.Combine(ExeDir(), "..", "..", "Modules"));
             Func<string, string> at = m => Path.Combine(modules, m, "SceneObj", sceneName, "scene.xscene");
             if (!string.IsNullOrWhiteSpace(moduleId))
             {

@@ -249,7 +249,13 @@ async function runTests() {
     assert.equal(reloaded.reloaded, true);
     const savedScene = parseToolJson(await client.callTool({ name: "live_save_scene", arguments: {} }));
     assert.equal(savedScene.verifiedDiskTimestampUpdated, true);
-    console.log("3. Scene open / reload / save verified");
+    const askSave = tools.find((t) => t.name === "live_open_scene").inputSchema.properties.unsavedChanges;
+    assert.deepEqual(askSave.enum, ["ask", "save", "discard"]);
+    assert.equal(askSave.default, "ask");
+    const dialogs = parseToolJson(await client.callTool({ name: "editor_dialogs", arguments: {} }));
+    assert.ok(Array.isArray(dialogs.dismissed) && Array.isArray(dialogs.remaining));
+    assert.equal(dialogs.dismissed.length, 0);   // list never clicks
+    console.log("3. Scene open / reload / save and dialog listing verified");
 
     // Background Offscreen Camera Screenshot + MCP image block
     const shotRes = await client.callTool({

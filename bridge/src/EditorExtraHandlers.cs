@@ -116,7 +116,7 @@ namespace BannerlordEditorBridge
 
         private BridgeResponse OpenScene(JObject body)
         {
-            return _sceneOpener.Open((body.Value<string>("sceneName") ?? "").Trim(), body.Value<string>("moduleId"), Discard(body));
+            return _sceneOpener.Open((body.Value<string>("sceneName") ?? "").Trim(), body.Value<string>("moduleId"), Unsaved(body));
         }
 
         private BridgeResponse ReloadScene(JObject body)
@@ -129,16 +129,24 @@ namespace BannerlordEditorBridge
                 module = ExtractModuleIdFromPath(s?.GetModulePath());
                 return true;
             });
+            string current = EditorSceneOpener.CurrentFile();
+            if (current != null)
+            {
+                name = Path.GetFileName(Path.GetDirectoryName(current));
+                module = ExtractModuleIdFromPath(current) ?? module;
+            }
             if (string.IsNullOrWhiteSpace(name))
             {
                 return BridgeResponse.Fail("No active scene is currently open to reload.", "NO_ACTIVE_SCENE");
             }
-            return _sceneOpener.Open(name, body.Value<string>("moduleId") ?? module, Discard(body));
+            return _sceneOpener.Open(name, body.Value<string>("moduleId") ?? module, Unsaved(body));
         }
 
-        private static bool Discard(JObject body)
+        /// <summary>What to answer when the editor asks whether to save: save, discard or (anything else) ask the user.</summary>
+        private static string Unsaved(JObject body)
         {
-            return string.Equals(body.Value<string>("unsavedChanges"), "discard", StringComparison.OrdinalIgnoreCase);
+            string v = (body.Value<string>("unsavedChanges") ?? "").ToLowerInvariant();
+            return v == "save" || v == "discard" ? v : "ask";
         }
 
         private BridgeResponse SaveScene(JObject body)
@@ -163,7 +171,7 @@ namespace BannerlordEditorBridge
                 return BridgeResponse.Fail("No active scene is currently open to save.", "NO_ACTIVE_SCENE");
             }
 
-            string xsceneFile = ResolveXsceneFile(meta.FullPath);
+            string xsceneFile = EditorSceneOpener.CurrentFile() ?? ResolveXsceneFile(meta.FullPath);
             DateTime beforeWrite = File.Exists(xsceneFile) ? File.GetLastWriteTimeUtc(xsceneFile) : DateTime.MinValue;
 
             IntPtr hwnd = Process.GetCurrentProcess().MainWindowHandle;

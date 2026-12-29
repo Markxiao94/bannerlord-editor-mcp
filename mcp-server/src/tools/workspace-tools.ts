@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AppConfig } from "../config.js";
@@ -9,6 +12,20 @@ function jsonResult(data: unknown) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
   };
+}
+
+const dialogScript = fileURLToPath(new URL("../../scripts/editor-dialogs.ps1", import.meta.url));
+
+/** Runs outside the editor, so it works before the bridge is loaded and while a dialog blocks the main thread. */
+async function editorDialogs(dismiss: boolean, watchSeconds: number): Promise<unknown> {
+  const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", dialogScript, "-WatchSeconds", String(watchSeconds)];
+  if (dismiss) args.push("-Dismiss");
+  const { stdout } = await promisify(execFile)("powershell.exe", args, {
+    windowsHide: true,
+    timeout: (watchSeconds + 30) * 1000,
+    maxBuffer: 8 * 1024 * 1024,
+  });
+  return JSON.parse(stdout);
 }
 
 export function registerWorkspaceTools(server: McpServer, config: AppConfig, bridge: BridgeClient) {
@@ -33,6 +50,16 @@ export function registerWorkspaceTools(server: McpServer, config: AppConfig, bri
         backupDir: config.backupDir,
       });
     }
+  );
+
+  server.tool(
+    "editor_dialogs",
+    "[编辑器弹窗] 查看编辑器当前的弹窗，并可自动点掉已知的无害弹窗：RGL WARNING / RGL CONTENT WARNING / Always Ignore? / Mod change 点确定，Safe Mode 和 “application faced a problem” 点否。其他弹窗（包括“是否保存”）只列出不点。不依赖桥接，编辑器启动阶段也能用；启动时可设 watchSeconds 持续盯着。只管编辑器，不碰游戏客户端。",
+    {
+      action: z.enum(["list", "dismiss_warnings"]).optional().default("list").describe("list=只看不点（默认）；dismiss_warnings=点掉上述已知弹窗，并返回每个弹窗的原文"),
+      watchSeconds: z.number().int().min(0).max(120).optional().default(0).describe("持续盯多少秒，0=只处理当前这一批；编辑器启动约需几分钟，可多次调用"),
+    },
+    async ({ action, watchSeconds }) => jsonResult(await editorDialogs(action === "dismiss_warnings", watchSeconds))
   );
 
   server.tool(
