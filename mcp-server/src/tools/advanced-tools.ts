@@ -667,4 +667,69 @@ export function registerAdvancedTools(server: McpServer, config: AppConfig, brid
     },
     async (args) => jsonResult(await bridge.post("/editor/console", args))
   );
+
+  server.tool(
+    "live_preview_animation",
+    "[实时编辑器-纯MCP后台动画预览] 绝不动鼠标/屏幕、绝不修改当前场景。在隔离的临时离屏场景中加载指定骨架与 Animation Clip，多帧采样关键骨骼位移并可选离屏 GPU 渲染关键帧 PNG 回传；也可传 openModelViewer=true 直接用引擎内部 Qt 动作打开 Model Viewer。",
+    {
+      clipName: z.string().optional().describe("要预览的 Animation Clip 名称（如 hx_cao_catchsleeve、hx_stone_checkstep）"),
+      skeletonName: z.string().optional().default("human_skeleton").describe("骨架名，默认 human_skeleton"),
+      progressList: z.array(z.number().min(0).max(1)).optional().describe("采样进度点 [0..1]，默认 [0, 0.25, 0.5, 0.75, 1]"),
+      render: z.boolean().optional().default(true).describe("是否离屏 GPU 渲染关键帧 PNG，默认 true"),
+      returnImages: z.boolean().optional().default(true).describe("是否在工具结果中直接回传 PNG 图片，默认 true"),
+      meshNames: z.array(z.string()).optional().describe("可选挂到骨架上的 MetaMesh 列表（默认尝试 Native 基础人形网格）"),
+      outputDir: z.string().optional().describe("可选输出目录"),
+      width: z.number().int().min(128).max(1920).optional().default(640),
+      height: z.number().int().min(128).max(1080).optional().default(640),
+      cameraDistance: z.number().min(0.8).max(12).optional().default(2.6),
+      cameraYawDeg: z.number().optional().default(25),
+      cameraHeight: z.number().optional().default(1.25),
+      openModelViewer: z.boolean().optional().default(false).describe("若为 true，直接通过内部 Qt 动作打开 Model Viewer（不碰鼠标）"),
+    },
+    async ({ openModelViewer, returnImages, ...args }) => {
+      if (openModelViewer) {
+        return jsonResult(await bridge.post("/assets/browser", { action: "model_viewer" }));
+      }
+      if (!args.clipName) {
+        throw new Error("请提供 clipName，或设置 openModelViewer=true。");
+      }
+      const res = await bridge.post<{
+        clipName: string;
+        loadedAnimation: string;
+        animationIndex: number;
+        skeletonName: string;
+        boneCount: number;
+        attachedMeshes: string[];
+        maxBoneDisplacementM: number;
+        samples: Array<{
+          progress: number;
+          bones: Record<string, number[]>;
+          imagePath?: string;
+          imageBytes?: number;
+          renderError?: string;
+        }>;
+      }>("/assets/animation_preview", args);
+
+      const content: Array<
+        { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+      > = [{ type: "text", text: JSON.stringify(res, null, 2) }];
+
+      if (returnImages && Array.isArray(res.samples)) {
+        for (const s of res.samples) {
+          if (s.imagePath && fs.existsSync(s.imagePath)) {
+            const imgBytes = fs.readFileSync(s.imagePath);
+            if (imgBytes.length > 0 && imgBytes.length < 10 * 1024 * 1024) {
+              content.push({
+                type: "image",
+                data: imgBytes.toString("base64"),
+                mimeType: "image/png",
+              });
+            }
+          }
+        }
+      }
+
+      return { content };
+    }
+  );
 }

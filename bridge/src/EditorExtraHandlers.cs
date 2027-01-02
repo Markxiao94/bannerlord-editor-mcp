@@ -65,6 +65,12 @@ namespace BannerlordEditorBridge
                 case "/assets/browser":
                     response = _dispatcher.Invoke(() => PressResourceBrowser(body), 10000);
                     return true;
+                case "/assets/animation_preview":
+                    response = PreviewAnimation(body);
+                    return true;
+                case "/scene/preview_actors_video":
+                    response = PreviewActorsInActiveScene(body);
+                    return true;
                 case "/assets/mesh_info":
                     response = _dispatcher.Invoke(() => GetMeshInfo(body), 20000);
                     return true;
@@ -207,10 +213,567 @@ namespace BannerlordEditorBridge
                 case "open": name = "actionShow_Resource_Browser"; break;
                 case "scan_new": name = "scan_added"; break;
                 case "scan_modified": name = "scan_modifications"; break;
-                default: return BridgeResponse.Fail("action must be open, scan_new or scan_modified.", "INVALID_ARGUMENT");
+                case "model_viewer": name = "actionShow_Model_Viewer"; break;
+                case "animation_editor": name = "actionAnimation_Editor"; break;
+                default: return BridgeResponse.Fail("action must be open, scan_new, scan_modified, model_viewer or animation_editor.", "INVALID_ARGUMENT");
             }
             string problem = QtAction.Trigger(name);
             return problem == null ? BridgeResponse.Success(new { pressed = name }) : BridgeResponse.Fail(problem, "UI_NOT_FOUND");
+        }
+
+        /// <summary>
+        /// Pure in-process animation clip preview in an isolated temporary Scene (never touches the user's active scene or screen).
+        /// Samples bone transforms across progress points and optionally renders offscreen PNG keyframes via OffscreenCaptureManager.
+        /// </summary>
+        private BridgeResponse PreviewAnimation(JObject body)
+        {
+            string clipName = (body.Value<string>("clipName") ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(clipName))
+            {
+                return BridgeResponse.Fail("clipName is required.", "INVALID_ARGUMENT");
+            }
+
+            string skeletonName = (body.Value<string>("skeletonName") ?? "human_skeleton").Trim();
+            bool render = body.Value<bool?>("render") ?? true;
+            int width = Math.Max(128, Math.Min(1920, body.Value<int?>("width") ?? 640));
+            int height = Math.Max(128, Math.Min(1080, body.Value<int?>("height") ?? 640));
+            float camDist = Math.Max(0.8f, Math.Min(12f, body.Value<float?>("cameraDistance") ?? 2.6f));
+            float camYawDeg = body.Value<float?>("cameraYawDeg") ?? 25f;
+            float camHeight = body.Value<float?>("cameraHeight") ?? 1.25f;
+            float lookAtHeight = body.Value<float?>("lookAtHeight") ?? 0.95f;
+            int warmupFrames = Math.Max(4, Math.Min(60, body.Value<int?>("warmupFrames") ?? 12));
+
+            var progressList = new List<float>();
+            if (body["progressList"] is JArray pArr && pArr.Count > 0)
+            {
+                foreach (JToken t in pArr)
+                {
+                    float p = t.Value<float>();
+                    progressList.Add(Math.Max(0f, Math.Min(1f, p)));
+                    if (progressList.Count >= 12) break;
+                }
+            }
+            else
+            {
+                progressList.AddRange(new[] { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f });
+            }
+
+            var requestedMeshes = new List<string>();
+            if (body["meshNames"] is JArray mArr && mArr.Count > 0)
+            {
+                foreach (JToken t in mArr)
+                {
+                    string m = (t.Value<string>() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(m)) requestedMeshes.Add(m);
+                }
+            }
+            else
+            {
+                requestedMeshes.AddRange(new[] { "male_body", "head_male_a", "hands_male_a", "feet_male_a" });
+            }
+
+            string outputDir = (body.Value<string>("outputDir") ?? "").Trim();
+            if (string.IsNullOrEmpty(outputDir))
+            {
+                outputDir = Path.Combine(Path.GetTempPath(), "bannerlord-anim-preview");
+            }
+            if (render)
+            {
+                Directory.CreateDirectory(outputDir);
+            }
+
+            Scene previewScene = null;
+            GameEntity entity = null;
+            Skeleton skeleton = null;
+            int animIndex = -1;
+            string loadedAnim = null;
+            int boneCount = 0;
+            var attachedMeshes = new List<string>();
+            string setupError = null;
+
+            try
+            {
+                _dispatcher.Invoke(() =>
+                {
+                    previewScene = Scene.CreateNewScene(false, false, DecalAtlasGroup.All, "mcp_anim_preview");
+                    if (previewScene == null)
+                    {
+                        setupError = "Failed to create isolated preview scene.";
+                        return false;
+                    }
+                    try { previewScene.TimeOfDay = 12f; } catch { }
+                    try { previewScene.SetSkyBrightness(1.2f); } catch { }
+
+                    entity = GameEntity.CreateEmpty(previewScene, false, false, false);
+                    if (entity == null)
+                    {
+                        setupError = "Failed to create preview GameEntity.";
+                        return false;
+                    }
+
+                    skeleton = Skeleton.CreateFromModel(skeletonName);
+                    if (skeleton == null)
+                    {
+                        setupError = "Failed to create skeleton: " + skeletonName;
+                        return false;
+                    }
+
+                    entity.Skeleton = skeleton;
+                    MBSkeletonExtensions.SetAnimationAtChannel(skeleton, clipName, 0, 1.0f, 0.0f, 0.0f);
+                    animIndex = skeleton.GetAnimationIndexAtChannel(0);
+                    loadedAnim = skeleton.GetAnimationAtChannel(0);
+                    boneCount = skeleton.GetBoneCount();
+
+                    if (animIndex < 0)
+                    {
+                        setupError = "Animation clip not found or not loaded in engine memory: " + clipName;
+                        return false;
+                    }
+
+                    foreach (string meshName in requestedMeshes)
+                    {
+                        try
+                        {
+                            MetaMesh mm = MetaMesh.GetCopy(meshName, false, true);
+                            if (mm != null)
+                            {
+                                entity.AddMultiMeshToSkeleton(mm);
+                                attachedMeshes.Add(meshName);
+                            }
+                        }
+                        catch { }
+                    }
+
+                    previewScene.Tick(0.016f);
+                    return true;
+                }, 15000);
+
+                if (setupError != null)
+                {
+                    return BridgeResponse.Fail(setupError, animIndex < 0 ? "ANIMATION_NOT_FOUND" : "PREVIEW_SETUP_FAILED");
+                }
+
+                float yawRad = camYawDeg * Deg2Rad;
+                Vec3 camPos = new Vec3((float)Math.Sin(yawRad) * camDist, (float)Math.Cos(yawRad) * camDist, camHeight, -1f);
+                Vec3 lookAt = new Vec3(0f, 0f, lookAtHeight, -1f);
+                MatrixFrame camFrame = CameraLookingAt(camPos, lookAt);
+
+                var samples = new List<object>();
+                var firstOrigins = new Dictionary<string, Vec3>();
+                float maxDisp = 0f;
+                string safeClip = string.Join("_", clipName.Split(Path.GetInvalidFileNameChars()));
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+
+                for (int i = 0; i < progressList.Count; i++)
+                {
+                    float progress = progressList[i];
+                    var bonePositions = new Dictionary<string, float[]>();
+
+                    _dispatcher.Invoke(() =>
+                    {
+                        skeleton.SetAnimationParameterAtChannel(0, progress);
+                        skeleton.TickAnimationsAndForceUpdate(0.001f, MatrixFrame.Identity, true);
+                        previewScene.Tick(0.001f);
+
+                        for (sbyte b = 0; b < boneCount; b++)
+                        {
+                            string bName = skeleton.GetBoneName(b) ?? ("bone_" + b);
+                            MatrixFrame bf = skeleton.GetBoneEntitialFrame(b);
+                            Vec3 o = bf.origin;
+                            if (i == 0)
+                            {
+                                firstOrigins[bName] = o;
+                            }
+                            else if (firstOrigins.TryGetValue(bName, out Vec3 o0))
+                            {
+                                float d = (o - o0).Length;
+                                if (d > maxDisp) maxDisp = d;
+                            }
+                            if (bName.IndexOf("hand", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                bName.IndexOf("foot", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                bName.IndexOf("head", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                bName.IndexOf("abdomen", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                b == 0)
+                            {
+                                bonePositions[bName] = new[] { (float)Math.Round(o.x, 4), (float)Math.Round(o.y, 4), (float)Math.Round(o.z, 4) };
+                            }
+                        }
+                        return true;
+                    }, 10000);
+
+                    string imagePath = null;
+                    long imageBytes = 0;
+                    string renderError = null;
+                    if (render)
+                    {
+                        string filePath = Path.Combine(outputDir, string.Format("{0}_{1}_f{2}_{3:000}.png", safeClip, stamp, i, (int)Math.Round(progress * 100)));
+                        CaptureResult cap = _captureManager.CaptureOffscreen(
+                            previewScene,
+                            camFrame,
+                            camPos,
+                            lookAt,
+                            45f,
+                            width,
+                            height,
+                            filePath,
+                            true,
+                            warmupFrames,
+                            10000);
+                        if (cap != null && cap.ok)
+                        {
+                            imagePath = cap.filePath;
+                            imageBytes = cap.fileSizeBytes;
+                        }
+                        else
+                        {
+                            renderError = cap != null ? cap.error : "Offscreen capture returned null.";
+                        }
+                    }
+
+                    samples.Add(new
+                    {
+                        progress,
+                        bones = bonePositions,
+                        imagePath,
+                        imageBytes,
+                        renderError
+                    });
+                }
+
+                return BridgeResponse.Success(new
+                {
+                    clipName,
+                    loadedAnimation = loadedAnim,
+                    animationIndex = animIndex,
+                    skeletonName,
+                    boneCount,
+                    attachedMeshes,
+                    maxBoneDisplacementM = Math.Round(maxDisp, 4),
+                    samples
+                });
+            }
+            finally
+            {
+                try
+                {
+                    _dispatcher.Invoke(() =>
+                    {
+                        try { _captureManager.Release(); } catch { }
+                        try { entity?.Remove(0); } catch { }
+                        try { previewScene?.ManualInvalidate(); } catch { }
+                        return true;
+                    }, 10000);
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>
+        /// Spawns temporary non-saved clothed Skeleton actors in the ACTIVE editor scene (e.g. SZ11_WestK01),
+        /// steps their Animation Clips in lockstep, renders offscreen PNG frames via GPU (zero screen control, zero scene save),
+        /// and removes all temporary actors in finally.
+        /// </summary>
+        private BridgeResponse PreviewActorsInActiveScene(JObject body)
+        {
+            JArray actorDefs = body["actors"] as JArray;
+            if (actorDefs == null || actorDefs.Count == 0)
+            {
+                return BridgeResponse.Fail("actors array is required.", "INVALID_ARGUMENT");
+            }
+
+            int frameCount = Math.Max(2, Math.Min(180, body.Value<int?>("frameCount") ?? 60));
+            int width = Math.Max(256, Math.Min(1920, body.Value<int?>("width") ?? 960));
+            int height = Math.Max(256, Math.Min(1080, body.Value<int?>("height") ?? 540));
+            int firstWarmup = Math.Max(6, Math.Min(60, body.Value<int?>("firstWarmupFrames") ?? 18));
+            int stepWarmup = Math.Max(2, Math.Min(15, body.Value<int?>("stepWarmupFrames") ?? 2));
+            float fovDeg = Math.Max(20f, Math.Min(80f, body.Value<float?>("fovDegrees") ?? 42f));
+            float anchorYawDeg = body.Value<float?>("anchorYawDeg") ?? 0f;
+            float camDist = Math.Max(1.0f, Math.Min(15f, body.Value<float?>("cameraDistance") ?? 3.1f));
+            float camYawDeg = body.Value<float?>("cameraYawDeg") ?? 22f;
+            float camHeight = body.Value<float?>("cameraHeight") ?? 1.45f;
+            float lookAtHeight = body.Value<float?>("lookAtHeight") ?? 1.05f;
+            float durationSec = Math.Max(0.2f, Math.Min(30f, body.Value<float?>("durationSec") ?? 4.0f));
+            float? overrideTod = body.Value<float?>("timeOfDay");
+            float savedTod = -1f;
+            var actorVelocities = new List<Vec3>();
+            var actorLoops = new List<float>();
+            Mat3 anchorRotSaved = Mat3.Identity;
+            bool hasCamRail = false;
+            Vec3 camStartWorld = Vec3.Zero, camEndWorld = Vec3.Zero;
+            Vec3 lookStartWorld = Vec3.Zero, lookEndWorld = Vec3.Zero;
+
+            string outputDir = (body.Value<string>("outputDir") ?? "").Trim();
+            if (string.IsNullOrEmpty(outputDir))
+            {
+                outputDir = Path.Combine(Path.GetTempPath(), "bannerlord-scene-video-" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+            }
+            Directory.CreateDirectory(outputDir);
+
+            Scene activeScene = null;
+            var spawnedEntities = new List<GameEntity>();
+            var spawnedSkeletons = new List<Skeleton>();
+            var actorFrames = new List<MatrixFrame>();
+            var actorInfo = new List<object>();
+            Vec3 anchorWorld = Vec3.Zero;
+            MatrixFrame camFrame = MatrixFrame.Identity;
+            Vec3 camPos = Vec3.Zero;
+            Vec3 lookAt = Vec3.Zero;
+            string setupError = null;
+            string sceneName = null;
+
+            try
+            {
+                _dispatcher.Invoke(() =>
+                {
+                    activeScene = _getActiveScene();
+                    if (activeScene == null)
+                    {
+                        setupError = "No active scene is open in the editor.";
+                        return false;
+                    }
+                    sceneName = activeScene.GetName();
+                    if (overrideTod.HasValue)
+                    {
+                        try { savedTod = activeScene.TimeOfDay; activeScene.TimeOfDay = overrideTod.Value; } catch { }
+                    }
+
+                    JObject anchorObj = body["anchor"] as JObject;
+                    if (anchorObj != null)
+                    {
+                        anchorWorld = ResolvePointWithHeight(activeScene, anchorObj);
+                    }
+                    else
+                    {
+                        Vec3 c = activeScene.LastFinalRenderCameraPosition;
+                        anchorWorld = ResolvePointWithHeight(activeScene, new JObject { ["x"] = c.x, ["y"] = c.y });
+                    }
+
+                    Mat3 anchorRot = Mat3.Identity;
+                    anchorRot.RotateAboutUp(anchorYawDeg * Deg2Rad);
+                    anchorRotSaved = anchorRot;
+
+                    foreach (JToken tok in actorDefs)
+                    {
+                        JObject a = tok as JObject;
+                        if (a == null) continue;
+                        string clipName = (a.Value<string>("clipName") ?? "").Trim();
+                        string skelName = (a.Value<string>("skeletonName") ?? "human_skeleton").Trim();
+                        float ox = a.Value<float?>("offsetX") ?? 0f;
+                        float oy = a.Value<float?>("offsetY") ?? 0f;
+                        float oz = a.Value<float?>("offsetZ") ?? 0f;
+                        float localYaw = a.Value<float?>("yawDeg") ?? 0f;
+
+                        GameEntity ent = GameEntity.CreateEmpty(activeScene, false, false, false);
+                        if (ent == null)
+                        {
+                            setupError = "Failed to create temporary actor entity.";
+                            return false;
+                        }
+                        spawnedEntities.Add(ent);
+
+                        Skeleton sk = Skeleton.CreateFromModel(skelName);
+                        if (sk == null)
+                        {
+                            setupError = "Failed to create skeleton: " + skelName;
+                            return false;
+                        }
+                        ent.Skeleton = sk;
+                        MBSkeletonExtensions.SetAnimationAtChannel(sk, clipName, 0, 1.0f, 0.0f, 0.0f);
+                        int aIdx = sk.GetAnimationIndexAtChannel(0);
+                        if (aIdx < 0)
+                        {
+                            setupError = "Animation clip not found in engine memory: " + clipName;
+                            return false;
+                        }
+
+                        var attached = new List<string>();
+                        var mList = new List<string>();
+                        if (a["meshNames"] is JArray ma && ma.Count > 0)
+                        {
+                            foreach (JToken mt in ma)
+                            {
+                                string mn = (mt.Value<string>() ?? "").Trim();
+                                if (!string.IsNullOrEmpty(mn)) mList.Add(mn);
+                            }
+                        }
+                        else
+                        {
+                            mList.AddRange(new[] { "aserai_civil_a", "head_male_a", "hands_male_a", "wrapped_shoes" });
+                        }
+                        foreach (string mn in mList)
+                        {
+                            try
+                            {
+                                MetaMesh mm = MetaMesh.GetCopy(mn, false, true);
+                                if (mm != null)
+                                {
+                                    ent.AddMultiMeshToSkeleton(mm);
+                                    attached.Add(mn);
+                                }
+                            }
+                            catch { }
+                        }
+                        if (a["boneMeshes"] is JArray bmArr)
+                        {
+                            foreach (JToken bmt in bmArr)
+                            {
+                                JObject bmo = bmt as JObject;
+                                if (bmo == null) continue;
+                                string bn = (bmo.Value<string>("boneName") ?? "").Trim();
+                                string mn = (bmo.Value<string>("meshName") ?? "").Trim();
+                                if (string.IsNullOrEmpty(bn) || string.IsNullOrEmpty(mn)) continue;
+                                try
+                                {
+                                    sbyte bIdx = Skeleton.GetBoneIndexFromName(skelName, bn);
+                                    MetaMesh mm = MetaMesh.GetCopy(mn, false, true);
+                                    if (bIdx >= 0 && mm != null)
+                                    {
+                                        ent.AddMultiMeshToSkeletonBone(mm, bIdx);
+                                        attached.Add(bn + ":" + mn);
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+
+                        Vec3 localOff = new Vec3(ox, oy, oz, -1f);
+                        Vec3 worldPos = anchorWorld + anchorRot.TransformToParent(localOff);
+                        Mat3 rot = anchorRot;
+                        if (Math.Abs(localYaw) > 1e-4f) rot.RotateAboutUp(localYaw * Deg2Rad);
+                        MatrixFrame frame = new MatrixFrame(rot, worldPos);
+                        ent.SetGlobalFrame(frame);
+
+                        spawnedSkeletons.Add(sk);
+                        actorFrames.Add(frame);
+                        actorVelocities.Add(new Vec3(a.Value<float?>("velocityX") ?? 0f, a.Value<float?>("velocityY") ?? 0f, a.Value<float?>("velocityZ") ?? 0f, -1f));
+                        actorLoops.Add(Math.Max(1f, a.Value<float?>("loopCount") ?? 1f));
+                        actorInfo.Add(new { clipName, animationIndex = aIdx, attachedMeshes = attached, worldPos = Vec3Dto.FromVec3(worldPos) });
+                    }
+
+                    JObject csObj = body["cameraStart"] as JObject;
+                    JObject ceObj = body["cameraEnd"] as JObject;
+                    JObject lsObj = body["lookAtStart"] as JObject;
+                    JObject leObj = body["lookAtEnd"] as JObject;
+                    if (csObj != null && lsObj != null)
+                    {
+                        Vec3 csLocal = new Vec3(csObj.Value<float?>("x") ?? 0f, csObj.Value<float?>("y") ?? 0f, csObj.Value<float?>("z") ?? 1.5f, -1f);
+                        Vec3 lsLocal = new Vec3(lsObj.Value<float?>("x") ?? 0f, lsObj.Value<float?>("y") ?? 0f, lsObj.Value<float?>("z") ?? 1.0f, -1f);
+                        Vec3 ceLocal = ceObj != null ? new Vec3(ceObj.Value<float?>("x") ?? csLocal.x, ceObj.Value<float?>("y") ?? csLocal.y, ceObj.Value<float?>("z") ?? csLocal.z, -1f) : csLocal;
+                        Vec3 leLocal = leObj != null ? new Vec3(leObj.Value<float?>("x") ?? lsLocal.x, leObj.Value<float?>("y") ?? lsLocal.y, leObj.Value<float?>("z") ?? lsLocal.z, -1f) : lsLocal;
+                        camStartWorld = anchorWorld + anchorRot.TransformToParent(csLocal);
+                        camEndWorld = anchorWorld + anchorRot.TransformToParent(ceLocal);
+                        lookStartWorld = anchorWorld + anchorRot.TransformToParent(lsLocal);
+                        lookEndWorld = anchorWorld + anchorRot.TransformToParent(leLocal);
+                        camPos = camStartWorld;
+                        lookAt = lookStartWorld;
+                        camFrame = CameraLookingAt(camPos, lookAt);
+                        hasCamRail = true;
+                    }
+                    else
+                    {
+                        float cy = (anchorYawDeg + camYawDeg) * Deg2Rad;
+                        Vec3 camOff = new Vec3((float)Math.Sin(cy) * camDist, (float)Math.Cos(cy) * camDist, camHeight, -1f);
+                        camPos = anchorWorld + camOff;
+                        lookAt = anchorWorld + new Vec3(0f, 0f, lookAtHeight, -1f);
+                        camFrame = CameraLookingAt(camPos, lookAt);
+                    }
+                    return true;
+                }, 15000);
+
+                if (setupError != null)
+                {
+                    return BridgeResponse.Fail(setupError, "SCENE_VIDEO_SETUP_FAILED");
+                }
+
+                var framesWritten = new List<string>();
+                for (int f = 0; f < frameCount; f++)
+                {
+                    float progress = frameCount > 1 ? (float)f / (frameCount - 1) : 0f;
+                    float tSec = progress * durationSec;
+                    _dispatcher.Invoke(() =>
+                    {
+                        for (int k = 0; k < spawnedSkeletons.Count; k++)
+                        {
+                            MatrixFrame cur = actorFrames[k];
+                            Vec3 v = actorVelocities[k];
+                            if (v.LengthSquared > 1e-6f)
+                            {
+                                cur.origin = actorFrames[k].origin + anchorRotSaved.TransformToParent(v * tSec);
+                                spawnedEntities[k].SetGlobalFrame(cur);
+                            }
+                            float lc = actorLoops[k];
+                            float ap = lc > 1.001f ? (progress * lc) % 1.0f : progress;
+                            spawnedSkeletons[k].SetAnimationParameterAtChannel(0, ap);
+                            spawnedSkeletons[k].TickAnimationsAndForceUpdate(0.001f, cur, true);
+                        }
+                        return true;
+                    }, 10000);
+
+                    string filePath = Path.Combine(outputDir, string.Format("frame_{0:0000}.png", f));
+                    Vec3 curCamPos = camPos;
+                    Vec3 curLookAt = lookAt;
+                    MatrixFrame curCamFrame = camFrame;
+                    if (hasCamRail)
+                    {
+                        float s = progress * progress * (3f - 2f * progress);
+                        curCamPos = camStartWorld + (camEndWorld - camStartWorld) * s;
+                        curLookAt = lookStartWorld + (lookEndWorld - lookStartWorld) * s;
+                        curCamFrame = CameraLookingAt(curCamPos, curLookAt);
+                    }
+                    CaptureResult cap = _captureManager.CaptureOffscreen(
+                        activeScene,
+                        curCamFrame,
+                        curCamPos,
+                        curLookAt,
+                        fovDeg,
+                        width,
+                        height,
+                        filePath,
+                        true,
+                        f == 0 ? firstWarmup : stepWarmup,
+                        10000);
+                    if (cap == null || !cap.ok)
+                    {
+                        return BridgeResponse.Fail("Frame " + f + " capture failed: " + (cap != null ? cap.error : "null"), "FRAME_CAPTURE_FAILED");
+                    }
+                    framesWritten.Add(cap.filePath);
+                }
+
+                return BridgeResponse.Success(new
+                {
+                    sceneName,
+                    outputDir,
+                    frameCount = framesWritten.Count,
+                    width,
+                    height,
+                    anchorWorld = Vec3Dto.FromVec3(anchorWorld),
+                    cameraPosition = Vec3Dto.FromVec3(camPos),
+                    lookAt = Vec3Dto.FromVec3(lookAt),
+                    actors = actorInfo,
+                    firstFrame = framesWritten[0],
+                    lastFrame = framesWritten[framesWritten.Count - 1]
+                });
+            }
+            finally
+            {
+                try
+                {
+                    _dispatcher.Invoke(() =>
+                    {
+                        try { _captureManager.Release(); } catch { }
+                        if (savedTod >= 0f && activeScene != null)
+                        {
+                            try { activeScene.TimeOfDay = savedTod; } catch { }
+                        }
+                        foreach (GameEntity ent in spawnedEntities)
+                        {
+                            try { ent?.Remove(0); } catch { }
+                        }
+                        return true;
+                    }, 10000);
+                }
+                catch { }
+            }
         }
 
         /// <summary>Read only: does each meta mesh (and its bo_ physics shape) exist, and how big is it.</summary>

@@ -60,7 +60,13 @@ export class BridgeClient {
   ): Promise<T> {
     const url = `${this.config.bridgeUrl}${endpoint}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), endpoint === "/scene/prt/save-local" ? Math.max(135000, this.config.bridgeTimeoutMs) : this.config.bridgeTimeoutMs);
+    const timeoutMs =
+      endpoint === "/scene/prt/save-local"
+        ? Math.max(135000, this.config.bridgeTimeoutMs)
+        : endpoint === "/assets/animation_preview"
+          ? Math.max(60000, this.config.bridgeTimeoutMs)
+          : this.config.bridgeTimeoutMs;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const res = await fetch(url, {

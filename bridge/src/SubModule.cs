@@ -16,6 +16,8 @@ namespace BannerlordEditorBridge
         private SceneBridgeHandlers _handlers;
         private BridgeHttpServer _server;
         private string _logPath;
+        private bool _pendingAutoEditor;
+        private int _autoEditorDelayTicks;
 
         protected override void OnSubModuleLoad()
         {
@@ -65,12 +67,70 @@ namespace BannerlordEditorBridge
             }
         }
 
+        protected override void OnBeforeInitialModuleScreenSetAsRoot()
+        {
+            base.OnBeforeInitialModuleScreenSetAsRoot();
+            string auto = Environment.GetEnvironmentVariable("BANNERLORD_AUTO_EDITOR");
+            if (!string.IsNullOrWhiteSpace(auto) &&
+                (auto.Trim() == "1" || auto.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)))
+            {
+                _pendingAutoEditor = true;
+                _autoEditorDelayTicks = 20;
+                Log("BANNERLORD_AUTO_EDITOR enabled; scheduling automatic entry into Scene Editor.");
+            }
+        }
+
         protected override void OnApplicationTick(float dt)
         {
             base.OnApplicationTick(dt);
+            if (_pendingAutoEditor && --_autoEditorDelayTicks <= 0)
+            {
+                _pendingAutoEditor = false;
+                TryAutoEnterSceneEditor();
+            }
             if (_dispatcher != null && _dispatcher.IsDraining) return;
             _dispatcher?.Drain(32);
             _captureManager?.Tick();
+        }
+
+        private void TryAutoEnterSceneEditor()
+        {
+            try
+            {
+                if (MBEditor.IsEditModeOn) return;
+                Module mod = Module.CurrentModule;
+                if (mod == null) return;
+                InitialStateOption chosen = null;
+                foreach (InitialStateOption opt in mod.GetInitialStateOptions())
+                {
+                    if (opt == null) continue;
+                    string id = opt.Id ?? "";
+                    object nameObj = null;
+                    try { nameObj = opt.GetType().GetProperty("Name")?.GetValue(opt, null); } catch { }
+                    string name = nameObj != null ? nameObj.ToString() : "";
+                    Log("InitialStateOption: Id=" + id + " Name=" + name);
+                    if (chosen == null &&
+                        (id.IndexOf("Editor", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         name.IndexOf("Scene Editor", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         name.IndexOf("Editor", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        chosen = opt;
+                    }
+                }
+                if (chosen != null)
+                {
+                    Log("Auto-entering Scene Editor via option: Id=" + chosen.Id);
+                    chosen.DoAction();
+                }
+                else
+                {
+                    Log("BANNERLORD_AUTO_EDITOR: no Scene Editor InitialStateOption found.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("TryAutoEnterSceneEditor error: " + ex);
+            }
         }
 
         protected override void OnSubModuleUnloaded()

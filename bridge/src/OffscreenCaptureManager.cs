@@ -212,6 +212,7 @@ namespace BannerlordEditorBridge
                     _view.SetAutoDepthTargetCreation(true);
                     _view.SetSceneUsesSkybox(true);
                     _view.SetSceneUsesShadows(true);
+                    try { _view.SetAcceptGlobalDebugRenderObjects(false); } catch { }
                     _view.SetDoQuickExposure(true);
                     _view.SetPointlightResolutionMultiplier(1f);
                     _view.SetShadowmapResolutionMultiplier(1f);
